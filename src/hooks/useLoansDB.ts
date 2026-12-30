@@ -1,8 +1,9 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from './useAuth';
 import { toast } from 'sonner';
 import { computeLoansStats } from '@/lib/loanCalculations';
+import { readOfflineLoans, saveOfflineLoans } from '@/lib/offlineLoans';
 
 export interface DBLoan {
   id: string;
@@ -65,29 +66,47 @@ export function useLoansDB(onCustomerCreated?: () => void) {
   const { user } = useAuth();
   const [loans, setLoans] = useState<DBLoan[]>([]);
   const [loading, setLoading] = useState(true);
+  const [offline, setOffline] = useState(!navigator.onLine);
+  const [snapshot, setSnapshot] = useState(() => readOfflineLoans(user?.id));
+  const [cacheError, setCacheError] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const requestId = useRef(0);
 
   const fetchLoans = useCallback(async () => {
     if (!user) return;
-    const { data: loansData, error: loansError } = await supabase
+    const request = ++requestId.current;
+    setLoading(true);
+    try {
+    if (!navigator.onLine) throw new Error('Offline');
+    const loansData = [];
+    for (let offset = 0; ; ) {
+    const { data, error } = await supabase
       .from('loans')
       .select('*')
-      .order('created_at', { ascending: false });
-
-    if (loansError) {
-      toast.error('Erro ao carregar empréstimos');
-      console.error(loansError);
-      setLoading(false);
-      return;
+      .eq('user_id', user.id)
+      .order('created_at', { ascending: false })
+      .order('id')
+      .range(offset, offset + 499)
+      .abortSignal(AbortSignal.timeout(8000));
+    if (error) throw error;
+    if (!data?.length) break;
+    loansData.push(...data); offset += data.length;
     }
-
-    const { data: paymentsData, error: paymentsError } = await supabase
+    const paymentsData = [];
+    for (let offset = 0; ; ) {
+    const { data, error } = await supabase
       .from('payments')
       .select('*')
-      .order('date', { ascending: true });
-
-    if (paymentsError) {
-      console.error(paymentsError);
+      .eq('user_id', user.id)
+      .order('date', { ascending: true })
+      .order('id')
+      .range(offset, offset + 499)
+      .abortSignal(AbortSignal.timeout(8000));
+    if (error) throw error;
+    if (!data?.length) break;
+    paymentsData.push(...data); offset += data.length;
     }
+    if (request !== requestId.current) return;
 
     const paymentsByLoan = new Map<string, DBPayment[]>();
     (paymentsData || []).forEach(p => {
@@ -108,13 +127,20 @@ export function useLoansDB(onCustomerCreated?: () => void) {
     });
 
     setLoans(enriched);
+    setOffline(false);
+    setLoaded(true);
+    if (readOfflineLoans(user.id)) {
+      try { setSnapshot(saveOfflineLoans(user.id, enriched)); setCacheError(false); }
+      catch { setCacheError(true); }
+    }
     setLoading(false);
 
     // Backfill: ensure every borrower_name in loans exists in customers table
-    const { data: existingCustomers } = await supabase
+    const { data: existingCustomers, error: customerError } = await supabase
       .from('customers')
       .select('id, name')
       .eq('user_id', user.id);
+    if (customerError || request !== requestId.current || !navigator.onLine) return;
 
     const existingNames = new Set(
       (existingCustomers || []).map(c => c.name.trim().toLowerCase())
@@ -133,11 +159,39 @@ export function useLoansDB(onCustomerCreated?: () => void) {
         onCustomerCreated?.();
       }
     }
+    } catch {
+      if (request !== requestId.current) return;
+      const saved = readOfflineLoans(user.id);
+      setSnapshot(saved);
+      setLoans(saved?.loans || []);
+      setOffline(true);
+      setLoading(false);
+    }
   }, [user, onCustomerCreated]);
 
   useEffect(() => {
+    setLoans([]);
+    setSnapshot(user ? readOfflineLoans(user.id) : null);
+    setLoaded(false);
     fetchLoans();
+    const reconnect = () => { fetchLoans(); };
+    const disconnect = () => setOffline(true);
+    window.addEventListener('online', reconnect);
+    window.addEventListener('offline', disconnect);
+    return () => { ++requestId.current; window.removeEventListener('online', reconnect); window.removeEventListener('offline', disconnect); };
   }, [fetchLoans]);
+
+  const readOnly = offline || loading || !navigator.onLine;
+  const denyOfflineWrite = () => {
+    if (!readOnly) return false;
+    toast.error('Conecte-se ao Lovable Cloud antes de fazer alterações.');
+    return true;
+  };
+  const saveForOffline = () => {
+    if (!user || readOnly || !loaded) return;
+    try { setSnapshot(saveOfflineLoans(user.id, loans)); setCacheError(false); toast.success('Cópia salva neste dispositivo.'); }
+    catch { setCacheError(true); toast.error('Não foi possível salvar no dispositivo.'); }
+  };
 
   const addLoan = useCallback(async (data: {
     borrowerName: string;
@@ -155,7 +209,7 @@ export function useLoansDB(onCustomerCreated?: () => void) {
     loanType?: 'juros_mensal' | 'parcelas_fixas';
     cyclePeriod?: 'mensal' | 'semanal';
   }) => {
-    if (!user) return;
+    if (!user || denyOfflineWrite()) return;
     // Auto-create customer if name doesn't match an existing one
     let customerId = data.customerId || null;
     if (!customerId) {
@@ -205,10 +259,10 @@ export function useLoansDB(onCustomerCreated?: () => void) {
       toast.success('Empréstimo salvo!');
       await fetchLoans();
     }
-  }, [user, fetchLoans, onCustomerCreated]);
+  }, [readOnly, user, fetchLoans, onCustomerCreated]);
 
   const deleteLoan = useCallback(async (id: string) => {
-    if (!user) return;
+    if (!user || denyOfflineWrite()) return;
     const { error } = await supabase.from('loans').delete().eq('id', id);
     if (error) {
       toast.error('Erro ao excluir empréstimo');
@@ -216,10 +270,10 @@ export function useLoansDB(onCustomerCreated?: () => void) {
       toast.success('Empréstimo excluído!');
       await fetchLoans();
     }
-  }, [user, fetchLoans]);
+  }, [readOnly, user, fetchLoans]);
 
   const addPayment = useCallback(async (loanId: string, amount: number) => {
-    if (!user) return;
+    if (!user || denyOfflineWrite()) return;
     const { error } = await supabase.from('payments').insert({
       loan_id: loanId,
       user_id: user.id,
@@ -242,10 +296,10 @@ export function useLoansDB(onCustomerCreated?: () => void) {
 
     toast.success('Pagamento registrado!');
     await fetchLoans();
-  }, [user, loans, fetchLoans]);
+  }, [readOnly, user, loans, fetchLoans]);
 
   const markAsPaid = useCallback(async (loanId: string) => {
-    if (!user) return;
+    if (!user || denyOfflineWrite()) return;
     const loan = loans.find(l => l.id === loanId);
     if (!loan) return;
 
@@ -264,7 +318,7 @@ export function useLoansDB(onCustomerCreated?: () => void) {
     await supabase.from('loans').update({ status: 'pago' }).eq('id', loanId);
     toast.success('Empréstimo marcado como pago!');
     await fetchLoans();
-  }, [user, loans, fetchLoans]);
+  }, [readOnly, user, loans, fetchLoans]);
 
   const stats = useMemo(() => {
     return computeLoansStats(loans);
@@ -285,7 +339,7 @@ export function useLoansDB(onCustomerCreated?: () => void) {
     loanType?: 'juros_mensal' | 'parcelas_fixas';
     cyclePeriod?: 'mensal' | 'semanal';
   }) => {
-    if (!user) return;
+    if (!user || denyOfflineWrite()) return;
     const { error } = await supabase.from('loans').update({
       borrower_name: data.borrowerName,
       amount: data.amount,
@@ -308,10 +362,10 @@ export function useLoansDB(onCustomerCreated?: () => void) {
       toast.success('Empréstimo atualizado!');
       await fetchLoans();
     }
-  }, [user, fetchLoans]);
+  }, [readOnly, user, fetchLoans]);
 
   const updateStatus = useCallback(async (id: string, status: string) => {
-    if (!user) return;
+    if (!user || denyOfflineWrite()) return;
     const { error } = await supabase.from('loans').update({ status }).eq('id', id);
     if (error) {
       toast.error('Erro ao alterar status');
@@ -320,10 +374,10 @@ export function useLoansDB(onCustomerCreated?: () => void) {
       toast.success('Status atualizado!');
       await fetchLoans();
     }
-  }, [user, fetchLoans]);
+  }, [readOnly, user, fetchLoans]);
 
   const updateLoanDate = useCallback(async (id: string, loanDate: string) => {
-    if (!user) return;
+    if (!user || denyOfflineWrite()) return;
     const { error } = await supabase.from('loans').update({ loan_date: loanDate }).eq('id', id);
     if (error) {
       toast.error('Erro ao alterar data de solicitação');
@@ -332,10 +386,10 @@ export function useLoansDB(onCustomerCreated?: () => void) {
       toast.success('Data de solicitação atualizada!');
       await fetchLoans();
     }
-  }, [user, fetchLoans]);
+  }, [readOnly, user, fetchLoans]);
 
   const updatePayment = useCallback(async (paymentId: string, data: { amount?: number; date?: string }) => {
-    if (!user) return;
+    if (!user || denyOfflineWrite()) return;
     const { error } = await supabase.from('payments').update(data).eq('id', paymentId);
     if (error) {
       toast.error('Erro ao atualizar pagamento');
@@ -344,10 +398,10 @@ export function useLoansDB(onCustomerCreated?: () => void) {
       toast.success('Pagamento atualizado!');
       await fetchLoans();
     }
-  }, [user, fetchLoans]);
+  }, [readOnly, user, fetchLoans]);
 
   const deletePayment = useCallback(async (paymentId: string) => {
-    if (!user) return;
+    if (!user || denyOfflineWrite()) return;
     const { error } = await supabase.from('payments').delete().eq('id', paymentId);
     if (error) {
       toast.error('Erro ao excluir pagamento');
@@ -356,7 +410,7 @@ export function useLoansDB(onCustomerCreated?: () => void) {
       toast.success('Pagamento excluído!');
       await fetchLoans();
     }
-  }, [user, fetchLoans]);
+  }, [readOnly, user, fetchLoans]);
 
-  return { loans, loading, stats, addLoan, updateLoan, deleteLoan, addPayment, markAsPaid, updateStatus, updateLoanDate, updatePayment, deletePayment, refetch: fetchLoans };
+  return { loans, loading, offline, snapshot, cacheError, loaded, saveForOffline, stats, addLoan, updateLoan, deleteLoan, addPayment, markAsPaid, updateStatus, updateLoanDate, updatePayment, deletePayment, refetch: fetchLoans };
 }

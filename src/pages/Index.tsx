@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import { OfflineLoans } from '@/components/OfflineLoans';
+import { clearOfflineLoans, readOfflineLoans } from '@/lib/offlineLoans';
 import { useLoansDB, DBLoan } from '@/hooks/useLoansDB';
 import { useCustomers, Customer } from '@/hooks/useCustomers';
 import { useScheduledMessages } from '@/hooks/useScheduledMessages';
@@ -23,7 +25,7 @@ type View = 'dashboard' | 'loans' | 'customers' | 'messages' | 'new-loan' | 'loa
 
 export default function Index() {
   const { customers, addCustomer, updateCustomer, deleteCustomer, uploadPhoto, resolvePhotoUrl, refetch: refetchCustomers } = useCustomers();
-  const { loans: dbLoans, stats, addLoan, updateLoan, deleteLoan, addPayment, markAsPaid, updateStatus, updateLoanDate, updatePayment, deletePayment, refetch: refetchLoans } = useLoansDB(refetchCustomers);
+  const { loans: dbLoans, stats, loading, offline, snapshot, cacheError, loaded, saveForOffline, addLoan, updateLoan, deleteLoan, addPayment, markAsPaid, updateStatus, updateLoanDate, updatePayment, deletePayment, refetch: refetchLoans } = useLoansDB(refetchCustomers);
   const { messages, addMessage, toggleStatus, deleteMessage, sendWhatsApp } = useScheduledMessages();
   const { signOut } = useAuth();
 
@@ -112,9 +114,18 @@ export default function Index() {
   const currentMonthGoal = { month: '', target: 0 };
   const currentMonthReceived = 0;
 
+  if (offline) return <OfflineLoans snapshot={snapshot && readOfflineLoans(snapshot.userId)} onRetry={refetchLoans} onClear={refetchLoans} />;
+
   return (
     <div className="min-h-screen bg-background flex flex-col max-w-lg mx-auto">
       <div className="flex-1 overflow-y-auto px-4 py-5 pb-24">
+        <div className="mb-4 rounded-xl border border-border bg-muted/40 p-3 space-y-2 text-xs">
+          <p>Consulta offline: guarde uma cópia neste aparelho pessoal. Quem tiver acesso a ele poderá consultar os dados, mesmo sem login. Sair da conta apaga a cópia.</p>
+          <Button size="sm" variant="outline" disabled={loading || !loaded} onClick={saveForOffline}>Salvar empréstimos neste dispositivo</Button>
+          {snapshot && <p>Última cópia: {new Date(snapshot.savedAt).toLocaleString('pt-BR')}</p>}
+          {snapshot && <Button size="sm" variant="ghost" onClick={() => { clearOfflineLoans(); refetchLoans(); }}>Apagar cópia local</Button>}
+          {cacheError && <p role="alert">A cópia local não foi atualizada. O armazenamento do dispositivo pode estar cheio ou bloqueado.</p>}
+        </div>
         {view === 'dashboard' && (
           <div className="space-y-5">
             <div className="flex items-center justify-between">
