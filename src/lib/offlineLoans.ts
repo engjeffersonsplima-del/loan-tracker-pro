@@ -17,6 +17,7 @@ export function readOfflineLoans(userId?: string): OfflineSnapshot | null {
         (userId && value.userId !== userId) ||
         value.loans.some((l: DBLoan) => l.user_id !== value.userId ||
           typeof l.id !== 'string' || typeof l.borrower_name !== 'string' ||
+          typeof l.status !== 'string' || typeof l.loan_date !== 'string' ||
           !Number.isFinite(l.amount) || !Array.isArray(l.payments) ||
           l.payments.some(p => p.loan_id !== l.id || !Number.isFinite(p.amount)))) return null;
     return value;

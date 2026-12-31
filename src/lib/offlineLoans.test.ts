@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { clearOfflineLoans, keepOfflineAccount, OFFLINE_KEY, readOfflineLoans, saveOfflineLoans } from './offlineLoans';
 import type { DBLoan } from '@/hooks/useLoansDB';
-import { isPreviewHost } from './offlineRegistration';
+import { isPreviewHost } from './offlineHost';
 
-const loan = { id: 'loan-1', user_id: 'account-1', borrower_name: 'Cliente de teste', amount: 1500, payments: [{ id: 'payment-1', loan_id: 'loan-1', amount: 100, date: '2026-12-01' }] } as DBLoan;
+const loan = { id: 'loan-1', user_id: 'account-1', borrower_name: 'Cliente de teste', status: 'em_dia', loan_date: '2026-12-01', amount: 1500, payments: [{ id: 'payment-1', loan_id: 'loan-1', amount: 100, date: '2026-12-01' }] } as DBLoan;
 beforeEach(() => localStorage.clear());
 describe('Cópia offline somente leitura', () => {
   it('preserva IDs, valores e pagamentos na cópia salva', () => {

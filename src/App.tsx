@@ -46,6 +46,7 @@ function AppRoutes() {
   return (
     <Routes>
       <Route path="/" element={<Index />} />
+      <Route path="/index" element={<Index initialView="loans" />} />
       <Route path="*" element={<NotFound />} />
     </Routes>
   );

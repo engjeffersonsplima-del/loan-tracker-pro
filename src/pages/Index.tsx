@@ -23,13 +23,13 @@ import { Plus, Home, List, Users, MessageCircle, Search, LogOut, DollarSign, Eye
 
 type View = 'dashboard' | 'loans' | 'customers' | 'messages' | 'new-loan' | 'loan-detail' | 'edit-loan' | 'new-customer' | 'edit-customer' | 'customer-detail' | 'new-message';
 
-export default function Index() {
+export default function Index({ initialView = 'dashboard' }: { initialView?: 'dashboard' | 'loans' }) {
   const { customers, addCustomer, updateCustomer, deleteCustomer, uploadPhoto, resolvePhotoUrl, refetch: refetchCustomers } = useCustomers();
   const { loans: dbLoans, stats, loading, offline, snapshot, cacheError, loaded, saveForOffline, addLoan, updateLoan, deleteLoan, addPayment, markAsPaid, updateStatus, updateLoanDate, updatePayment, deletePayment, refetch: refetchLoans } = useLoansDB(refetchCustomers);
   const { messages, addMessage, toggleStatus, deleteMessage, sendWhatsApp } = useScheduledMessages();
   const { signOut } = useAuth();
 
-  const [view, setView] = useState<View>('dashboard');
+  const [view, setView] = useState<View>(initialView);
   const [selectedLoanId, setSelectedLoanId] = useState<string | null>(null);
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
   const [filter, setFilter] = useState('todos');
